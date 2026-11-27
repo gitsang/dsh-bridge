@@ -1676,7 +1676,7 @@ window.__ModuleLoader__.load({
           open,
           onClose: closeDisabled ? () => {} : onClose,
           title: t('importSessionsTitle'),
-          className: 'dshBridge_import_dialog',
+          className: 'dshBridge_import_dialog ZuhsRW_bridgeImportDialog',
           headless: true,
         },
         body,

@@ -714,6 +714,9 @@ test('Bridge sidebar imports sessions through a tree/list dialog', async () => {
   const source = await readFile(new URL('../src/client.js', import.meta.url), 'utf8')
   assert.match(source, /function BridgeImportDialog/)
   assert.match(source, /importSessionsTitle/)
+  // dsh-web-mobile treats generic modal shapes as settings sheets on phones;
+  // the stable ZuhsRW marker opts this directory-style dialog out.
+  assert.match(source, /dshBridge_import_dialog ZuhsRW_bridgeImportDialog/)
   assert.match(source, /api\(`imports\?bridge=\$\{encodeURIComponent\(bridgeId\)\}`\)/)
   assert.match(source, /api\('imports', \{\s*method: 'POST'/)
   assert.match(source, /setMode\('tree'\)/)
