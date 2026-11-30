@@ -1580,9 +1580,14 @@ window.__ModuleLoader__.load({
         : listSessions.filter((session) => session.imported !== true)
       const allVisibleSelected = visibleSelectable.length > 0 && visibleSelectable.every((session) => selected.has(session.key))
 
+      // dsh-web-mobile claims generic modal shapes as settings sheets on
+      // phones, but excludes any dialog that CONTAINS a directory-picker
+      // marker: the gate is `:not(:has([class*="ZuhsRW"]))`, a descendant
+      // test. The marker therefore lives on the body INSIDE the dialog —
+      // putting it on the dialog's own className never matches :has().
       const body = h(
         'div',
-        { className: 'dshBridge_import_body' },
+        { className: 'dshBridge_import_body ZuhsRW_bridgeImportBody' },
         h(
           'div',
           { className: 'dshBridge_import_header' },
@@ -1676,7 +1681,7 @@ window.__ModuleLoader__.load({
           open,
           onClose: closeDisabled ? () => {} : onClose,
           title: t('importSessionsTitle'),
-          className: 'dshBridge_import_dialog ZuhsRW_bridgeImportDialog',
+          className: 'dshBridge_import_dialog',
           headless: true,
         },
         body,
