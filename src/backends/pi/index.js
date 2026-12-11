@@ -12,8 +12,10 @@ import { PiAttachment, queryPiModels, resolvePiCommand } from './attachment.js'
 import {
   createPiSession,
   listPiSessions,
+  listPiSessionsFor,
   pathFromSessionKey,
   readPiSession,
+  sessionKey,
 } from './session-store.js'
 
 export const PI_ENGINE_ID = 'pi'
@@ -114,9 +116,21 @@ export const piEngine = {
     offline: true,
   }),
 
-  async listSessions(config, env) {
+  /**
+   * Session summaries for one bridge.
+   *
+   * `options.nativeKeys` is the sidebar contract: only imported sessions may
+   * appear there, so the host passes the imported set and the adapter reads
+   * exactly those files — no directory walk, no summarizing hundreds of
+   * candidates the host would immediately discard. Without it (the import
+   * dialog), discovery scans the root as before.
+   */
+  async listSessions(config, env, options = {}) {
     const root = resolvePiSessionsRoot(config, env)
-    const sessions = (await listPiSessions(root)).map(decorateSession)
+    const rows = Array.isArray(options.nativeKeys)
+      ? await listPiSessionsFor(root, options.nativeKeys)
+      : await listPiSessions(root)
+    const sessions = rows.map(decorateSession)
     const byCwd = new Map()
     for (const session of sessions) {
       const id = typeof session.cwd === 'string' && session.cwd !== '' ? session.cwd : ''

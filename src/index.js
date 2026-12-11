@@ -781,12 +781,12 @@ export function apply(ctx) {
             })
           }
           const config = configFor(bridge, engine)
-          const result = await engine.listSessions(config, process.env)
           const importedNativeKeys = importedNativeKeysFor(bridge.id)
+          // Import is the only admission path into the sidebar, so the engine
+          // reads exactly the imported sessions instead of summarizing every
+          // candidate under its root only to discard most of them here.
+          const result = await engine.listSessions(config, process.env, { nativeKeys: [...importedNativeKeys] })
           const discovered = Array.isArray(result.sessions) ? result.sessions : []
-          // Import is the only admission path into the sidebar. Sessions that
-          // merely exist under the engine root stay in the import dialog until
-          // the user explicitly selects them.
           const sessions = discovered
             .filter((session) => importedNativeKeys.has(session.nativeKey ?? session.key))
             .map((session) => publicSession(bridge, engine, session))
@@ -952,8 +952,8 @@ export function apply(ctx) {
             if (!engineAvailable(engine)) {
               return json(200, { ok: true, bridge: bridgeView(bridge), available: false, workspaces: [] })
             }
-            const result = await engine.listSessions(configFor(bridge, engine), process.env)
             const importedNativeKeys = importedNativeKeysFor(bridge.id)
+            const result = await engine.listSessions(configFor(bridge, engine), process.env, { nativeKeys: [...importedNativeKeys] })
             const sessions = (Array.isArray(result.sessions) ? result.sessions : [])
               .filter((session) => importedNativeKeys.has(session.nativeKey ?? session.key))
             return json(200, {

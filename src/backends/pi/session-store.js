@@ -328,3 +328,43 @@ export async function listPiSessions(root = piSessionsRoot(), options = {}) {
   }
   return sessions
 }
+
+/**
+ * Summarize exactly the named sessions, newest first.
+ *
+ * The sidebar only ever shows imported sessions, so it must not pay for
+ * walking the whole root and summarizing candidates that are filtered out
+ * afterwards. Keys are validated against the root exactly like a session
+ * read; a stale import whose file vanished is skipped, not fatal.
+ */
+export async function listPiSessionsFor(root = piSessionsRoot(), nativeKeys = []) {
+  const seen = new Set()
+  const files = []
+  for (const key of nativeKeys) {
+    let file
+    try {
+      file = pathFromSessionKey(key, root)
+    } catch {
+      continue
+    }
+    if (seen.has(file)) continue
+    seen.add(file)
+    files.push(file)
+  }
+  files.sort((left, right) => {
+    try {
+      return statSync(right).mtimeMs - statSync(left).mtimeMs
+    } catch {
+      return 0
+    }
+  })
+  const sessions = []
+  for (const file of files) {
+    try {
+      sessions.push(readPiSessionSummary(file))
+    } catch {
+      // A deleted or malformed imported file must not hide the other rows.
+    }
+  }
+  return sessions
+}

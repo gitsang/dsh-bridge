@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import {
   listPiSessions,
+  listPiSessionsFor,
   pathFromSessionKey,
   readPiSession,
   sessionKey,
@@ -173,4 +174,40 @@ test('sessions without model entries report no model', async () => {
   const session = await readPiSession(file)
   assert.equal(session.model, null)
   assert.equal(session.thinkingLevel, null)
+})
+
+test('listPiSessionsFor summarizes exactly the named sessions, newest first', async () => {
+  const { root, file } = await writeSession(baseLines())
+  const second = join(root, '--other--')
+  await mkdir(second, { recursive: true })
+  const newer = join(second, 'newer.jsonl')
+  await writeFile(
+    newer,
+    [header('session-2', '/work/other'), message('c1', null, {
+      role: 'user',
+      content: [{ type: 'text', text: 'newer question' }],
+      timestamp: 1,
+    })].map((line) => JSON.stringify(line)).join('\n') + '\n',
+    'utf8',
+  )
+  // Same-millisecond writes would tie on mtime; make the ordering explicit.
+  const { utimes } = await import('node:fs/promises')
+  await utimes(file, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+  // A third, unimported candidate must never be read by the targeted path.
+  await writeFile(join(root, 'candidate.jsonl'), '{not json}\n', 'utf8')
+
+  const sessions = await listPiSessionsFor(root, [sessionKey(file), sessionKey(newer)])
+  assert.equal(sessions.length, 2)
+  assert.equal(sessions[0].id, 'session-2')
+  assert.equal(sessions[1].id, 'session-1')
+
+  // Duplicates collapse; stale or foreign keys are skipped, not fatal.
+  const deduped = await listPiSessionsFor(root, [sessionKey(file), sessionKey(file)])
+  assert.equal(deduped.length, 1)
+  const stale = await listPiSessionsFor(root, [sessionKey(join(root, 'gone.jsonl')), sessionKey(file)])
+  assert.equal(stale.length, 1)
+  assert.equal(stale[0].id, 'session-1')
+  const foreign = await listPiSessionsFor(root, [sessionKey('/etc/passwd.jsonl')])
+  assert.deepEqual(foreign, [])
+  assert.deepEqual(await listPiSessionsFor(root, []), [])
 })
