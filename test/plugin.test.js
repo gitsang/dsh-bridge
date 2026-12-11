@@ -126,6 +126,7 @@ test('registers the bridge-instance route table', () => {
     '/api/bridge/state',
     '/api/bridge/stats',
     '/api/bridge/status',
+    '/api/bridge/tool-result',
     '/api/bridge/ui-response',
     '/api/bridge/workspaces',
   ])
@@ -1435,5 +1436,70 @@ test('SSE snapshot carries the session header, not the transcript', async () => 
   } finally {
     if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
     else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+  }
+})
+
+test('session history ships without signature/tools and serves full tool output on demand', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-plugin-wire-'))
+  const project = join(root, '--work--')
+  await mkdir(project, { recursive: true })
+  const file = join(project, 'session.jsonl')
+  const longOutput = 'head-'.repeat(1200) + 'middle'.repeat(3000) + '-tail'.repeat(300)
+  const lines = [
+    { type: 'session', version: 3, id: 'session-wire', timestamp: '2026-10-20T00:00:00.000Z', cwd: '/work' },
+    { type: 'message', id: 'm1', parentId: null, timestamp: '2026-10-20T00:00:01.000Z',
+      message: { role: 'user', content: [{ type: 'text', text: 'run it' }], timestamp: 1 } },
+    { type: 'message', id: 'm2', parentId: 'm1', timestamp: '2026-10-20T00:00:02.000Z',
+      message: { role: 'assistant', timestamp: 2, content: [
+        { type: 'thinking', thinking: 'plan', thinkingSignature: 'sig'.repeat(20_000) },
+        { type: 'toolCall', id: 'call-9', name: 'bash', arguments: { command: 'cat big' } },
+      ] } },
+    { type: 'message', id: 'm3', parentId: 'm2', timestamp: '2026-10-20T00:00:03.000Z',
+      message: { role: 'toolResult', toolCallId: 'call-9', toolName: 'bash', isError: false, timestamp: 3,
+        content: [{ type: 'text', text: longOutput }] } },
+  ]
+  await writeFile(file, lines.map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8')
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  try {
+    const { ctx, routes, disposers } = host()
+    apply(ctx)
+    try {
+      await call(routes, 'bridges', put({ id: 'pi-local', config: { sessionsRoot: root, binPath: fake } }))
+      await importAll(routes)
+      const listed = await (await call(routes, 'sessions?bridge=pi-local')).json()
+      const key = listed.sessions[0].key
+
+      const detail = await (await call(routes, `session?key=${encodeURIComponent(key)}`)).json()
+      assert.equal(detail.ok, true)
+      // The opaque provider blob never travels.
+      const thinking = detail.session.messages[1].content.find((block) => block.type === 'thinking')
+      assert.equal(thinking.thinking, 'plan')
+      assert.equal('thinkingSignature' in thinking, false)
+      // The tools array duplicates toolCall blocks; it is gone from the wire.
+      assert.equal('tools' in detail.session, false)
+      // The long tool output is clipped with an honest gap marker.
+      const resultText = detail.session.messages[2].content[0].text
+      assert.ok(resultText.length < longOutput.length)
+      assert.ok(resultText.includes('omitted — expand to load the full output'))
+
+      // The full text is one on-demand request away.
+      const full = await (await call(routes, `tool-result?key=${encodeURIComponent(key)}&toolCallId=call-9`)).json()
+      assert.equal(full.ok, true)
+      assert.equal(full.toolCallId, 'call-9')
+      assert.equal(full.content[0].text, longOutput)
+      assert.equal(full.isError, false)
+
+      const missing = await call(routes, `tool-result?key=${encodeURIComponent(key)}&toolCallId=nope`)
+      assert.equal(missing.status, 404)
+      const badKey = await call(routes, 'tool-result?key=bogus&toolCallId=call-9')
+      assert.equal(badKey.status, 400)
+    } finally {
+      for (const dispose of disposers.reverse()) await dispose?.()
+    }
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    await rm(root, { recursive: true, force: true })
   }
 })

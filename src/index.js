@@ -17,6 +17,7 @@ import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { messageText } from './message.js'
+import { wireSession } from './wire.js'
 import {
   createBridge,
   deleteBridge,
@@ -522,6 +523,16 @@ export function apply(ctx) {
   }
 
   /**
+   * Browser-facing history. The durable read keeps everything; the wire
+   * projection drops the never-rendered signature blob and duplicate tools
+   * array and clips long tool outputs (full text is one request away).
+   */
+  const wireSessionFor = async (key) => {
+    const resolved = await sessionFor(key)
+    return { ...resolved, session: wireSession(resolved.session) }
+  }
+
+  /**
    * Browser-facing archive state for one bridge. Native keys are encoded with
    * the same bridge-id prefix as session keys, so the sidebar can keep its
    * existing Set<session.key> filtering while the durable authority stays on
@@ -618,7 +629,7 @@ export function apply(ctx) {
     const job = (async () => {
       cancelDispose(key)
       setActivity(key, { state: 'connecting', startedAt: Date.now(), completedAt: null, error: null, aborted: false })
-      const { bridge, engine, nativeKey, session } = await sessionFor(key)
+      const { bridge, engine, nativeKey, session } = await wireSessionFor(key)
       assertNotArchived(nativeKey, bridge.id)
       const config = configFor(bridge, engine)
       const attachment = await engine.createAttachment({
@@ -1009,7 +1020,7 @@ export function apply(ctx) {
       fetch: async (request) => {
         try {
           const key = requireString(new URL(request.url).searchParams.get('key'), 'key')
-          const { session } = await sessionFor(key)
+          const { session } = await wireSessionFor(key)
           // Viewing a finished session acknowledges its completion dot.
           clearFinishedActivity(key)
           return json(200, {
@@ -1017,6 +1028,35 @@ export function apply(ctx) {
             session,
             attached: attachments.has(key),
             activity: activityView(key),
+          })
+        } catch (error) {
+          return failure(error, error.status ?? 400)
+        }
+      },
+    },
+    {
+      path: `${ROUTE}/tool-result`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const url = new URL(request.url)
+          const key = requireString(url.searchParams.get('key'), 'key')
+          const toolCallId = requireString(url.searchParams.get('toolCallId'), 'toolCallId')
+          // Full, unclipped text for one tool result. The transcript ships
+          // clipped outputs; this is the on-demand read behind "expand".
+          const { session } = await sessionFor(key)
+          const result = session.messages.find((message) =>
+            message?.role === 'toolResult' && message.toolCallId === toolCallId)
+          if (result === undefined) {
+            throw Object.assign(new Error(`no tool result for ${toolCallId} in this session`), { status: 404 })
+          }
+          return json(200, {
+            ok: true,
+            key: session.key,
+            toolCallId,
+            content: result.content,
+            isError: result.isError === true,
           })
         } catch (error) {
           return failure(error, error.status ?? 400)

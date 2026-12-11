@@ -1921,6 +1921,9 @@ window.__ModuleLoader__.load({
       toolNoOutput: '无输出',
       toolArguments: '参数',
       toolResult: '结果',
+      toolResultExpand: '加载完整输出',
+      toolResultExpanding: '正在加载完整输出…',
+      toolResultExpandFailed: '完整输出加载失败',
       terminalCommandLine: '命令第 {n} 行',
       terminalSignal: '信号 {signal}',
       terminalExitCode: '退出码 {code}',
@@ -2174,6 +2177,9 @@ window.__ModuleLoader__.load({
       toolNoOutput: 'No output',
       toolArguments: 'Arguments',
       toolResult: 'Result',
+      toolResultExpand: 'Load full output',
+      toolResultExpanding: 'Loading full output…',
+      toolResultExpandFailed: 'Could not load the full output',
       terminalCommandLine: 'Command line {n}',
       terminalSignal: 'signal {signal}',
       terminalExitCode: 'exit code {code}',
@@ -2250,6 +2256,9 @@ window.__ModuleLoader__.load({
       '.dshBridge_ioDivider{flex:none;height:.5px;background:var(--dsw-alias-border-l2,rgba(0,0,0,.1))}',
       '.dshBridge_ioText{min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary,currentColor)}',
       '.dshBridge_ioText[data-error="true"]{color:var(--dsw-alias-state-error-primary,#d33)}',
+      '.dshBridge_fullOutputButton{align-self:flex-start;margin:0 0 6px 4px;padding:4px 10px;border:.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.12));border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-link,#2563eb);font-size:12px;line-height:18px;cursor:pointer}',
+      '.dshBridge_fullOutputButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04))}',
+      '.dshBridge_fullOutputButton:disabled{cursor:default;color:var(--dsw-alias-label-tertiary,currentColor)}',
       /* User input: one right-aligned bubble, as dsh renders submitted text. */
       '.dshBridge_userRow{display:flex;flex-direction:column;align-items:flex-end;gap:6px}',
       '.dshBridge_userStack{display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:0;max-width:min(calc(var(--dsh-chat-content-width,748px) * .702),82%)}',
@@ -3649,12 +3658,30 @@ window.__ModuleLoader__.load({
     }
 
     /** One tool call: dsh's 24px summary row plus its expanded result card. */
-    function ToolRow({ item, cwd, home, t }) {
+    function ToolRow({ item, cwd, home, t, sessionKey }) {
       const [open, setOpen] = useState(false)
+      // History tool outputs travel clipped; the full text is fetched only
+      // when this row is expanded for the first time. Live (unclipped) output
+      // needs no fetch, and neither does a row without a tool-call id.
+      const [fullOutput, setFullOutput] = useState(null)
+      const [fullState, setFullState] = useState('idle')
+      const outputClipped = typeof item.output === 'string' && item.output.includes('[… ') && item.output.includes('omitted — expand to load the full output …]')
+      const loadFullOutput = () => {
+        if (sessionKey === null || sessionKey === undefined || typeof item.toolCallId !== 'string') return
+        if (fullState === 'loading' || fullState === 'loaded') return
+        setFullState('loading')
+        api(`tool-result?key=${encodeURIComponent(sessionKey)}&toolCallId=${encodeURIComponent(item.toolCallId)}`)
+          .then((body) => {
+            setFullOutput(textOf(body.content))
+            setFullState('loaded')
+          })
+          .catch(() => setFullState('error'))
+      }
       const variant = bridgeToolVariant(item.name)
       const state = bridgeToolState(item.status)
       const args = parseToolArguments(item.arguments)
-      const output = typeof item.output === 'string' && item.output !== '' ? item.output : null
+      const shownOutput = fullState === 'loaded' && typeof fullOutput === 'string' && fullOutput !== '' ? fullOutput : item.output
+      const output = typeof shownOutput === 'string' && shownOutput !== '' ? shownOutput : null
       const summary = deriveToolSummary(item.name, args, cwd, home)
       const errorSummary = state === 'error' && output !== null ? firstLineText(output) : ''
       // An unclassified tool has no verb of its own, so the raw name leads the
@@ -3689,7 +3716,25 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dshBridge_diffRemoved' }, `-${totals.removed}`)))
       }
       const labels = toolBlockLabels(t)
-      const body = open ? toolExpandedBody(item.name, variant, args, output, state, cwd, t, labels) : null
+      const toggle = () => {
+        const next = !open
+        setOpen(next)
+        if (next && outputClipped && fullState === 'idle') loadFullOutput()
+      }
+      const body = open ? h(React.Fragment, null,
+        toolExpandedBody(item.name, variant, args, output, state, cwd, t, labels),
+        outputClipped && fullState !== 'loaded' && sessionKey != null && typeof item.toolCallId === 'string'
+          ? h('button', {
+              type: 'button',
+              className: 'dshBridge_fullOutputButton',
+              disabled: fullState === 'loading',
+              onClick: loadFullOutput,
+            }, fullState === 'loading'
+              ? t('toolResultExpanding')
+              : fullState === 'error'
+                ? `${t('toolResultExpandFailed')} · ${t('toolResultExpand')}`
+                : t('toolResultExpand'))
+          : null) : null
       return h(
         'div',
         {
@@ -3704,7 +3749,7 @@ window.__ModuleLoader__.load({
           title: t(bridgeToolTitleKey(item.name)),
           open,
           expandable,
-          onToggle: () => setOpen(!open),
+          onToggle: toggle,
           expandOnRowClick: true,
           running: state === 'running',
           collapsedContent: collapsed.length === 0 ? null : h(React.Fragment, null, ...collapsed),
@@ -3855,7 +3900,7 @@ window.__ModuleLoader__.load({
      * turn. `streamingMessage` contributes its reasoning rows and, once text
      * exists, its answer tail.
      */
-    function renderTranscriptFlow(items, cwd, t, streamingMessage, home) {
+    function renderTranscriptFlow(items, cwd, t, streamingMessage, home, sessionKey = null) {
       const nodes = []
       let process = null
       const flush = () => {
@@ -3871,7 +3916,7 @@ window.__ModuleLoader__.load({
       }
       for (const item of items) {
         if (item.kind === 'tool') {
-          pushProcess(item.id, [h(ToolRow, { key: item.id, item, cwd, home, t })])
+          pushProcess(item.id, [h(ToolRow, { key: item.id, item, cwd, home, t, sessionKey })])
           continue
         }
         const message = item.message
@@ -6289,7 +6334,7 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           { className: 'dshBridge_flow' },
-                          ...renderTranscriptFlow(transcript, selectedSession?.cwd ?? detail?.cwd ?? null, t, streamingMessage, ui.home),
+                          ...renderTranscriptFlow(transcript, selectedSession?.cwd ?? detail?.cwd ?? null, t, streamingMessage, ui.home, selectedKey),
                           ...echoes.map((echo) => h(UserTurn, {
                             key: echo.id,
                             message: {
