@@ -1370,3 +1370,70 @@ test('lists, reads and drives an OpenCode session through the bridge routes', as
     await rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('SSE snapshot carries the session header, not the transcript', async () => {
+  const { root } = await fixtureSession()
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  try {
+    const { ctx, routes, disposers } = host()
+    apply(ctx)
+    try {
+      await call(routes, 'bridges', put({
+        id: 'pi-local',
+        config: { sessionsRoot: root, binPath: fake },
+      }))
+      await importAll(routes)
+      const listed = await (await call(routes, 'sessions?bridge=pi-local')).json()
+      const key = listed.sessions[0].key
+
+      const detail = await (await call(routes, `session?key=${encodeURIComponent(key)}`)).json()
+      assert.ok(detail.session.messages.length > 0)
+
+      const attached = await (await call(routes, 'attach', post({ key }))).json()
+      assert.equal(attached.ok, true)
+
+      // Every SSE (re)connect sends one snapshot frame. The transcript already
+      // travelled over GET /session, and text/event-stream never gets gzipped,
+      // so the snapshot must not duplicate the megabyte-scale history.
+      const events = await call(routes, `events?key=${encodeURIComponent(key)}`)
+      assert.equal(events.status, 200)
+      const reader = events.body.getReader()
+      const decoder = new TextDecoder()
+      let buffered = ''
+      let snapshot = null
+      const deadline = Date.now() + 8000
+      while (snapshot === null && Date.now() < deadline) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffered += decoder.decode(value, { stream: true })
+        let boundary
+        while ((boundary = buffered.indexOf('\n\n')) !== -1) {
+          const frame = buffered.slice(0, boundary)
+          buffered = buffered.slice(boundary + 2)
+          if (!frame.startsWith('event: snapshot')) continue
+          const dataLine = frame.split('\n').find((line) => line.startsWith('data: '))
+          snapshot = JSON.parse(dataLine.slice('data: '.length))
+        }
+      }
+      await reader.cancel()
+      assert.ok(snapshot, 'snapshot frame arrived')
+      assert.equal(snapshot.ok, true)
+      assert.equal(snapshot.bridge, 'pi-local')
+      assert.equal(typeof snapshot.sequence, 'number')
+      assert.ok(Array.isArray(snapshot.recentEvents))
+      // Header subset only: identity for reconciliation, no history payload.
+      assert.ok(snapshot.session)
+      assert.equal(snapshot.session.key, key)
+      assert.equal(snapshot.session.id, 'session-x')
+      assert.equal(snapshot.session.cwd, '/work')
+      assert.equal('messages' in snapshot.session, false)
+      assert.equal('tools' in snapshot.session, false)
+    } finally {
+      for (const dispose of disposers.reverse()) await dispose?.()
+    }
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+  }
+})

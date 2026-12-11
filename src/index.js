@@ -181,11 +181,17 @@ class AttachmentSession {
 
   subscribe(client) {
     this.clients.add(client)
+    // The transcript already travelled over GET /session; re-sending it in
+    // every SSE snapshot would re-download megabytes on each (re)connect, and
+    // text/event-stream is explicitly exempt from the host's gzip filter.
+    // Only the header subset travels here — the browser reconciles run state,
+    // not history, from this frame.
+    const { messages: _messages, tools: _tools, ...header } = this.session
     client.send('snapshot', {
       ok: true,
       bridge: this.bridgeId,
       engine: this.engineId,
-      session: this.session,
+      session: header,
       pid: this.attachment.pid,
       running: this.attachment.running,
       activity: typeof this.activity === 'function' ? this.activity() : null,
